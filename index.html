@@ -1,0 +1,616 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>水果動物連連看</title>
+    <style>
+        body {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            margin: 0;
+            background-image: url('https://picsum.photos/1920/1080?blur=2&random=1');
+            background-size: cover;
+            background-position: center;
+            background-repeat: no-repeat;
+            font-family: Arial, sans-serif;
+            touch-action: manipulation;
+        }
+        #game-container {
+            display: grid;
+            gap: 5px;
+            margin-bottom: 20px;
+            position: relative; /* 關鍵：讓canvas疊加 */
+        }
+        #line-canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            pointer-events: none;
+            z-index: 10;
+        }
+        .tile {
+            width: 70px; /* 統一大小，避免中心計算複雜 */
+            height: 70px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 45px; /* 調整emoji大小 */
+            background-color: #fff;
+            border-radius: 10px;
+            box-shadow: 0 6px 12px rgba(0, 0, 0, 0.3), inset 0 -2px 4px rgba(0, 0, 0, 0.1);
+            border: 1px solid rgba(0, 0, 0, 0.1);
+            cursor: pointer;
+            transition: transform 0.3s ease, box-shadow 0.3s ease, opacity 0.3s ease;
+            user-select: none;
+        }
+        /* 移除 .tile.fruit 大小差異，僅用於樣式 */
+        .tile.fruit { }
+        .tile.selected {
+            transform: scale(1.1) rotate(5deg);
+            box-shadow: 0 8px 16px rgba(0, 0, 0, 0.4), inset 0 -2px 4px rgba(0, 0, 0, 0.1);
+        }
+        .tile.matched {
+            animation: matchFadeOut 0.5s ease forwards;
+        }
+        .tile.empty {
+            background-color: transparent;
+            box-shadow: none;
+            pointer-events: none;
+            font-size: 0;
+            opacity: 0;
+        }
+        /* 顏色背景 */
+        .tile.apple { background-color: #ffebee; }
+        .tile.banana { background-color: #fffde7; }
+        .tile.watermelon { background-color: #e8f5e9; }
+        .tile.grape { background-color: #f3e5f5; }
+        .tile.lion { background-color: #fff3e0; }
+        .tile.monkey { background-color: #f5f5f5; }
+        .tile.elephant { background-color: #e0f2f1; }
+        .tile.fox { background-color: #fbe9e7; }
+        #message {
+            font-size: 20px;
+            margin-bottom: 10px;
+            color: #fff;
+            text-shadow: 1px 1px 2px rgba(0, 0, 0, 0.5);
+            transition: transform 0.3s ease;
+        }
+        #message.win {
+            animation: winCelebrate 1s ease infinite;
+        }
+        #message.deadlock {
+            animation: shake 0.5s ease;
+        }
+        button {
+            padding: 10px 20px;
+            font-size: 16px;
+            margin: 5px;
+            cursor: pointer;
+        }
+        #buttons {
+            display: none;
+        }
+
+        /* 動畫 keyframes */
+        @keyframes matchFadeOut {
+            0% { opacity: 1; transform: scale(1) rotate(0deg); }
+            50% { opacity: 0.5; transform: scale(1.2) rotate(15deg); }
+            100% { opacity: 0; transform: scale(0) rotate(30deg); }
+        }
+        @keyframes fadeInFall {
+            0% { opacity: 0; transform: translateY(-50px); }
+            100% { opacity: 1; transform: translateY(0); }
+        }
+        @keyframes winCelebrate {
+            0%, 100% { transform: scale(1); color: #fff; }
+            50% { transform: scale(1.2); color: #ffd700; }
+        }
+        @keyframes shake {
+            0%, 100% { transform: translateX(0); }
+            10%, 30%, 50%, 70%, 90% { transform: translateX(-5px); }
+            20%, 40%, 60%, 80% { transform: translateX(5px); }
+        }
+        .tile.init {
+            animation: fadeInFall 0.5s ease forwards;
+            animation-delay: calc(0.1s * (var(--row) + var(--col)));
+        }
+    </style>
+</head>
+<body>
+    <div id="message">關卡 1: 3x4</div>
+    <div id="game-container"></div>
+    <div id="buttons">
+        <button id="restart">重新開始</button>
+        <button id="next-level">下一關</button>
+    </div>
+
+    <script>
+        const levels = [
+            { rows: 3, cols: 4 },
+            { rows: 4, cols: 5 },
+            { rows: 5, cols: 6 },
+            { rows: 6, cols: 7 },
+            { rows: 7, cols: 8 }
+        ];
+        const patterns = [
+            '🍎', '🍌', '🍉', '🍇',
+            '🦁', '🐒', '🐘', '🦊'
+        ];
+        const patternClasses = {
+            '🍎': 'apple',
+            '🍌': 'banana',
+            '🍉': 'watermelon',
+            '🍇': 'grape',
+            '🦁': 'lion',
+            '🐒': 'monkey',
+            '🐘': 'elephant',
+            '🦊': 'fox'
+        };
+        let currentLevel = 0;
+        let board = [];
+        let selected = null;
+        let tileElements = [];
+        let canvas, ctx; // 連接線和粒子canvas
+        let particles = []; // 粒子陣列
+
+        // 固定格子間距（70px tile + 5px gap）
+        const CELL_SPACING = 75;
+        const HALF_TILE = 35;
+
+        // 音效
+        const sounds = {
+            select: new Audio('https://www.soundjay.com/buttons/button-3.mp3'),
+            match: new Audio('https://www.soundjay.com/misc/sounds/bell-tree-1.mp3'),
+            win: new Audio('https://www.soundjay.com/misc/sounds/magic-chime-02.mp3'),
+            deadlock: new Audio('https://www.soundjay.com/misc/sounds/fail-buzzer-01.mp3'),
+            bgm: new Audio('https://www.soundjay.com/free-music/sounds/midnight-ride-01a.mp3')
+        };
+        sounds.bgm.loop = true;
+        sounds.bgm.volume = 0.3;
+        sounds.bgm.play().catch(() => {});
+
+        function gridToPixel(r, c) {
+            return {
+                x: c * CELL_SPACING + HALF_TILE,
+                y: r * CELL_SPACING + HALF_TILE
+            };
+        }
+
+        function setupCanvas() {
+            const container = document.getElementById('game-container');
+            canvas = document.getElementById('line-canvas');
+            if (!canvas) {
+                canvas = document.createElement('canvas');
+                canvas.id = 'line-canvas';
+                container.appendChild(canvas);
+            }
+            ctx = canvas.getContext('2d');
+            resizeCanvas();
+            // 開始粒子更新循環
+            requestAnimationFrame(updateParticles);
+        }
+
+        function resizeCanvas() {
+            if (!canvas) return;
+            const container = document.getElementById('game-container');
+            const rect = container.getBoundingClientRect();
+            canvas.width = rect.width;
+            canvas.height = rect.height;
+            canvas.style.width = `${rect.width}px`;
+            canvas.style.height = `${rect.height}px`;
+        }
+
+        function drawConnectionLine(path, progress) {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            if (progress <= 0) return;
+
+            // 計算累積距離
+            const cumDist = [0];
+            for (let i = 1; i < path.length; i++) {
+                const dx = path[i].x - path[i - 1].x;
+                const dy = path[i].y - path[i - 1].y;
+                cumDist[i] = cumDist[i - 1] + Math.sqrt(dx * dx + dy * dy);
+            }
+            const totalDist = cumDist[path.length - 1];
+            const targetDist = progress * totalDist;
+
+            // 繪製線條
+            ctx.strokeStyle = '#ffd700';
+            ctx.lineWidth = 12;
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            ctx.shadowColor = '#ffeb3b';
+            ctx.shadowBlur = 20;
+            ctx.shadowOffsetX = 0;
+            ctx.shadowOffsetY = 0;
+
+            ctx.beginPath();
+            ctx.moveTo(path[0].x, path[0].y);
+            for (let i = 1; i < path.length; i++) {
+                if (cumDist[i] > targetDist) {
+                    // 插值
+                    const segDist = targetDist - cumDist[i - 1];
+                    const segLen = cumDist[i] - cumDist[i - 1];
+                    const frac = segDist / segLen;
+                    const ix = path[i - 1].x + frac * (path[i].x - path[i - 1].x);
+                    const iy = path[i - 1].y + frac * (path[i].y - path[i - 1].y);
+                    ctx.lineTo(ix, iy);
+                    break;
+                } else {
+                    ctx.lineTo(path[i].x, path[i].y);
+                }
+            }
+            ctx.stroke();
+        }
+
+        function animateConnectionLine(path, callback) {
+            const startTime = performance.now();
+            function animate(currentTime) {
+                const elapsed = currentTime - startTime;
+                const duration = 600; // 線條動畫持續時間
+                let progress = Math.min(elapsed / duration, 1);
+                progress = 1 - Math.pow(1 - progress, 3); // ease-out
+                drawConnectionLine(path, progress);
+                if (progress < 1) {
+                    requestAnimationFrame(animate);
+                } else {
+                    setTimeout(callback, 150); // 短暫停留後執行回調
+                }
+            }
+            requestAnimationFrame(animate);
+        }
+
+        function getConnectionPath(r1, c1, r2, c2) {
+            if (r1 === r2 && c1 === c2) return null;
+
+            // 直線
+            if (checkLine(r1, c1, r2, c2)) {
+                return [[r1, c1], [r2, c2]];
+            }
+
+            // 一轉彎
+            const corners = [[r1, c2], [r2, c1]];
+            for (let [cr, cc] of corners) {
+                if (cr >= 0 && cr < board.length && cc >= 0 && cc < board[0].length &&
+                    isEmpty(cr, cc) && checkLine(r1, c1, cr, cc) && checkLine(cr, cc, r2, c2)) {
+                    return [[r1, c1], [cr, cc], [r2, c2]];
+                }
+            }
+
+            // 兩轉彎：橫向中間點
+            for (let mc = 0; mc < board[0].length; mc++) {
+                if (checkLine(r1, c1, r1, mc) && isEmpty(r1, mc) &&
+                    checkLine(r2, c2, r2, mc) && isEmpty(r2, mc) &&
+                    checkLine(r1, mc, r2, mc)) {
+                    return [[r1, c1], [r1, mc], [r2, mc], [r2, c2]];
+                }
+            }
+
+            // 兩轉彎：縱向中間點
+            for (let mr = 0; mr < board.length; mr++) {
+                if (checkLine(r1, c1, mr, c1) && isEmpty(mr, c1) &&
+                    checkLine(r2, c2, mr, c2) && isEmpty(mr, c2) &&
+                    checkLine(mr, c1, mr, c2)) {
+                    return [[r1, c1], [mr, c1], [mr, c2], [r2, c2]];
+                }
+            }
+
+            return null;
+        }
+
+        // 粒子系統
+        class Particle {
+            constructor(x, y, color) {
+                this.x = x;
+                this.y = y;
+                this.vx = (Math.random() - 0.5) * 10; // 隨機水平速度
+                this.vy = (Math.random() - 0.5) * 10; // 隨機垂直速度
+                this.radius = Math.random() * 3 + 2; // 粒子大小
+                this.color = color || 'rgba(255, 215, 0, 1)'; // 預設金色
+                this.alpha = 1; // 透明度
+                this.life = Math.random() * 0.5 + 0.5; // 生命週期 (秒)
+                this.startTime = performance.now();
+            }
+
+            update(deltaTime) {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.vy += 0.5; // 重力效果
+                this.alpha = 1 - (performance.now() - this.startTime) / (this.life * 1000);
+                return this.alpha > 0;
+            }
+
+            draw() {
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+                ctx.fillStyle = this.color.replace('1)', `${this.alpha})`);
+                ctx.shadowColor = this.color.replace('1)', '0.5)');
+                ctx.shadowBlur = 10;
+                ctx.fill();
+            }
+        }
+
+        function createExplosion(x, y, color, count = 20) {
+            for (let i = 0; i < count; i++) {
+                particles.push(new Particle(x, y, color));
+            }
+        }
+
+        function updateParticles() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height); // 清空以重繪粒子（注意：如果有線條，需整合）
+            particles = particles.filter(p => {
+                p.update();
+                if (p.alpha > 0) {
+                    p.draw();
+                    return true;
+                }
+                return false;
+            });
+            requestAnimationFrame(updateParticles);
+        }
+
+        function initGame() {
+            const { rows, cols } = levels[currentLevel];
+            const totalTiles = rows * cols;
+            let patternList = [];
+            for (let i = 0; i < totalTiles / 2; i++) {
+                const pattern = patterns[i % patterns.length];
+                patternList.push(pattern, pattern);
+            }
+            patternList.sort(() => Math.random() - 0.5);
+            board = [];
+            let index = 0;
+            for (let r = 0; r < rows; r++) {
+                const row = [];
+                for (let c = 0; c < cols; c++) {
+                    row.push(patternList[index++]);
+                }
+                board.push(row);
+            }
+            renderBoard(true);
+            setupCanvas();
+            resizeCanvas();
+            document.getElementById('message').textContent = `關卡 ${currentLevel + 1}: ${rows}x${cols}`;
+            document.getElementById('message').classList.remove('win', 'deadlock');
+            document.getElementById('buttons').style.display = 'none';
+            checkSolvable();
+        }
+
+        function renderBoard(initial = false) {
+            const container = document.getElementById('game-container');
+            const { rows, cols } = levels[currentLevel];
+            container.style.gridTemplateColumns = `repeat(${cols}, auto)`;
+            container.style.gridTemplateRows = `repeat(${rows}, auto)`;
+
+            if (initial) {
+                container.innerHTML = '';
+                tileElements = [];
+                for (let r = 0; r < rows; r++) {
+                    for (let c = 0; c < cols; c++) {
+                        const tile = document.createElement('div');
+                        tile.classList.add('tile');
+                        tile.dataset.row = r;
+                        tile.dataset.col = c;
+                        tile.addEventListener('click', handleClick);
+                        tile.style.setProperty('--row', r);
+                        tile.style.setProperty('--col', c);
+                        container.appendChild(tile);
+                        tileElements.push(tile);
+                    }
+                }
+            }
+
+            tileElements.forEach(tile => {
+                const r = parseInt(tile.dataset.row);
+                const c = parseInt(tile.dataset.col);
+                const pattern = board[r][c];
+                tile.classList.remove('matched', 'init', 'selected');
+                if (pattern === null) {
+                    tile.classList.add('empty');
+                    tile.textContent = '';
+                    tile.classList.remove('fruit', ...Object.values(patternClasses));
+                } else {
+                    tile.classList.remove('empty');
+                    tile.textContent = pattern;
+                    if (patterns.slice(0, 4).includes(pattern)) {
+                        tile.classList.add('fruit');
+                    }
+                    const colorClass = patternClasses[pattern];
+                    if (colorClass) {
+                        tile.classList.add(colorClass);
+                    }
+                    if (initial) {
+                        tile.classList.add('init');
+                    }
+                }
+            });
+
+            if (initial) {
+                resizeCanvas();
+            }
+        }
+
+        function handleClick(e) {
+            const tile = e.target;
+            if (tile.classList.contains('empty')) return;
+            const r = parseInt(tile.dataset.row);
+            const c = parseInt(tile.dataset.col);
+
+            sounds.select.play().catch(() => {});
+
+            if (selected) {
+                const sr = selected.row;
+                const sc = selected.col;
+                if (sr === r && sc === c) {
+                    selected.tile.classList.remove('selected');
+                    selected = null;
+                    return;
+                }
+                if (board[sr][sc] === board[r][c] && canConnect(sr, sc, r, c)) {
+                    sounds.match.play().catch(() => {});
+                    selected.tile.classList.remove('selected');
+                    const pathGrid = getConnectionPath(sr, sc, r, c);
+                    animateConnectionLine(pathGrid.map(([pr, pc]) => gridToPixel(pr, pc)), () => {
+                        // 線條結束後，觸發消失動畫
+                        selected.tile.classList.add('matched');
+                        tile.classList.add('matched');
+                        // 觸發粒子爆炸（兩個圖塊位置）
+                        const pos1 = gridToPixel(sr, sc);
+                        const pos2 = gridToPixel(r, c);
+                        createExplosion(pos1.x, pos1.y, 'rgba(255, 215, 0, 1)', 15); // 第一個圖塊粒子
+                        createExplosion(pos2.x, pos2.y, 'rgba(255, 215, 0, 1)', 15); // 第二個圖塊粒子
+                        setTimeout(() => {
+                            board[sr][sc] = null;
+                            board[r][c] = null;
+                            renderBoard();
+                            selected = null;
+                            checkWin();
+                            checkSolvable();
+                        }, 500);
+                    });
+                    return; // 重要：避免執行else
+                } else {
+                    selected.tile.classList.remove('selected');
+                    selected = null;
+                }
+            } else {
+                document.querySelector('.selected')?.classList.remove('selected');
+                tile.classList.add('selected');
+                selected = { row: r, col: c, tile };
+            }
+        }
+
+        // 原有函數（isEmpty, checkLine, checkOneTurn, checkTwoTurns, canConnect, checkWin, checkSolvable）
+        function isEmpty(r, c) {
+            if (r < 0 || r >= board.length || c < 0 || c >= board[0].length) return false;
+            return board[r][c] === null;
+        }
+
+        function checkLine(r1, c1, r2, c2) {
+            if (r1 === r2) {
+                const start = Math.min(c1, c2) + 1;
+                const end = Math.max(c1, c2);
+                for (let c = start; c < end; c++) {
+                    if (!isEmpty(r1, c)) return false;
+                }
+                return true;
+            } else if (c1 === c2) {
+                const start = Math.min(r1, r2) + 1;
+                const end = Math.max(r1, r2);
+                for (let r = start; r < end; r++) {
+                    if (!isEmpty(r, c1)) return false;
+                }
+                return true;
+            }
+            return false;
+        }
+
+        function checkOneTurn(r1, c1, r2, c2) {
+            const corners = [[r1, c2], [r2, c1]];
+            for (const [cr, cc] of corners) {
+                if (isEmpty(cr, cc) && checkLine(r1, c1, cr, cc) && checkLine(cr, cc, r2, c2)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        function checkTwoTurns(r1, c1, r2, c2) {
+            const rows = board.length;
+            const cols = board[0].length;
+            for (let c = 0; c < cols; c++) {
+                if (checkLine(r1, c1, r1, c) && isEmpty(r1, c) &&
+                    checkLine(r2, c2, r2, c) && isEmpty(r2, c) &&
+                    checkLine(r1, c, r2, c)) {
+                    return true;
+                }
+            }
+            for (let r = 0; r < rows; r++) {
+                if (checkLine(r1, c1, r, c1) && isEmpty(r, c1) &&
+                    checkLine(r2, c2, r, c2) && isEmpty(r, c2) &&
+                    checkLine(r, c1, r, c2)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        function canConnect(r1, c1, r2, c2) {
+            if ((r1 === r2 && Math.abs(c1 - c2) === 1) || (c1 === c2 && Math.abs(r1 - r2) === 1)) {
+                return true;
+            }
+            if (checkLine(r1, c1, r2, c2)) return true;
+            if (checkOneTurn(r1, c1, r2, c2)) return true;
+            if (checkTwoTurns(r1, c1, r2, c2)) return true;
+            return false;
+        }
+
+        function checkWin() {
+            const isWin = board.every(row => row.every(cell => cell === null));
+            if (isWin) {
+                sounds.win.play().catch(() => {});
+                if (currentLevel < levels.length - 1) {
+                    currentLevel++;
+                    initGame();
+                } else {
+                    document.getElementById('message').textContent = '恭喜通關！';
+                    document.getElementById('message').classList.add('win');
+                }
+            }
+        }
+
+        function checkSolvable() {
+            const patternMap = new Map();
+            for (let r = 0; r < board.length; r++) {
+                for (let c = 0; c < board[0].length; c++) {
+                    const p = board[r][c];
+                    if (p !== null) {
+                        if (!patternMap.has(p)) patternMap.set(p, []);
+                        patternMap.get(p).push({ r, c });
+                    }
+                }
+            }
+
+            let solvable = false;
+            for (const positions of patternMap.values()) {
+                for (let i = 0; i < positions.length; i++) {
+                    for (let j = i + 1; j < positions.length; j++) {
+                        const { r: r1, c: c1 } = positions[i];
+                        const { r: r2, c: c2 } = positions[j];
+                        if (canConnect(r1, c1, r2, c2)) {
+                            solvable = true;
+                            break;
+                        }
+                    }
+                    if (solvable) break;
+                }
+                if (solvable) break;
+            }
+
+            const remaining = Array.from(patternMap.values()).flat().length;
+            if (remaining > 0 && !solvable) {
+                sounds.deadlock.play().catch(() => {});
+                document.getElementById('message').textContent += ' (無解)';
+                document.getElementById('message').classList.add('deadlock');
+                document.getElementById('buttons').style.display = 'block';
+            }
+        }
+
+        // 事件監聽
+        document.getElementById('restart').addEventListener('click', () => initGame());
+        document.getElementById('next-level').addEventListener('click', () => {
+            if (currentLevel < levels.length - 1) {
+                currentLevel++;
+                initGame();
+            }
+        });
+        window.addEventListener('resize', resizeCanvas);
+
+        initGame();
+    </script>
+</body>
+</html>
